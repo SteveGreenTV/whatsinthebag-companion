@@ -146,7 +146,3 @@ npm run release:mac:x64
 ```
 
 Each command builds an ad-hoc-signed, unnotarized DMG in `release/`, named with the package version and architecture. The build uses the macOS `sips`, `iconutil`, and code-signing tools. Building locally does not publish a GitHub release.
-
-## Test the macOS ARM64 Build in GitHub
-
-The **macOS ARM64 test build** GitHub Actions workflow is manually triggered from **Actions > macOS ARM64 test build > Run workflow**. It uses a GitHub-hosted ARM64 macOS runner and runs `npm run release:mac:arm64` without publishing a GitHub release. On success, the generated DMG is uploaded as a workflow artifact. Run this early in release preparation to verify that the runner is available and has enough resources; do not continue with other release artifacts unless the ARM64 build succeeds.
