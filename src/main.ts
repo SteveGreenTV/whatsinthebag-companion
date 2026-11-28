@@ -1,15 +1,18 @@
-import { createItemRenderer, type IconFileSource } from './item-renderer';
+import { createItemRenderer, type IconFileSource, type ItemCountModifier } from './item-renderer';
 import { createRosterController, type Selection, type StorageKey } from './roster';
 import { itemMatchesSearch, parseSearch } from './item-search';
 import {
 	compareSnapshotItems,
+	formatMoneyDenominations,
+	formatSnapshotMoney,
+	getSnapshotMoneyBreakdown,
 	getSnapshotEquipmentSlots,
+	getSnapshotItems,
 	groupSnapshotItemsBySubcategory,
 	isLuaTable,
 	parseSavedVariables,
 	numberValue,
 	stringValue,
-	tableValues,
 	valueTable,
 	type LuaTable,
 	type LuaValue,
@@ -66,6 +69,7 @@ const gameFolderInput = document.querySelector<HTMLInputElement>('#game-folder')
 const gameFolderControl = document.querySelector<HTMLLabelElement>('#game-folder-control')!;
 const accountSelect = document.querySelector<HTMLSelectElement>('#account-select')!;
 const accountToggle = document.querySelector<HTMLButtonElement>('#account-toggle')!;
+const accountRefresh = document.querySelector<HTMLButtonElement>('#account-refresh')!;
 const accountList = document.querySelector<HTMLElement>('#account-list')!;
 const sourceStatus = document.querySelector<HTMLElement>('#source-status')!;
 const sourceProgress = document.querySelector<HTMLProgressElement>('#source-progress')!;
@@ -76,6 +80,8 @@ const characterSelectionLabel = document.querySelector<HTMLElement>('#character-
 const settingsToggle = document.querySelector<HTMLButtonElement>('#settings-toggle')!;
 const settingsMenu = document.querySelector<HTMLElement>('#settings-menu')!;
 const tooltipCategoryToggle = document.querySelector<HTMLInputElement>('#tooltip-category-toggle')!;
+const itemCountModifierToggle = document.querySelector<HTMLInputElement>('#item-count-modifier-toggle')!;
+const itemCountModifierSelect = document.querySelector<HTMLSelectElement>('#item-count-modifier')!;
 const categoryList = document.querySelector<HTMLElement>('#category-list')!;
 const categoryTotal = document.querySelector<HTMLElement>('#category-total')!;
 const toggleAllCategories = document.querySelector<HTMLButtonElement>('#toggle-all-categories')!;
@@ -86,6 +92,7 @@ const filterToggle = document.querySelector<HTMLButtonElement>('#filter-toggle')
 const filterClear = document.querySelector<HTMLButtonElement>('#filter-clear')!;
 const viewMenu = document.querySelector<HTMLElement>('#view-menu')!;
 const viewToggle = document.querySelector<HTMLButtonElement>('#view-toggle')!;
+const viewShortcuts = document.querySelectorAll<HTMLButtonElement>('.view-shortcut');
 const viewCheckAll = document.querySelector<HTMLButtonElement>('#view-check-all')!;
 const viewUncheckAll = document.querySelector<HTMLButtonElement>('#view-uncheck-all')!;
 const appFrame = document.querySelector<HTMLElement>('.frame')!;
@@ -93,6 +100,9 @@ const accountTitle = document.querySelector<HTMLElement>('#storage-title')!;
 const storageLabel = document.querySelector<HTMLElement>('#storage-label')!;
 const captureTime = document.querySelector<HTMLElement>('#capture-time')!;
 const footerMessage = document.querySelector<HTMLElement>('#footer-message')!;
+const snapshotMoney = document.querySelector<HTMLElement>('#snapshot-money')!;
+const snapshotMoneyAmount = document.querySelector<HTMLElement>('#snapshot-money-amount')!;
+const snapshotMoneyTooltip = document.querySelector<HTMLElement>('#snapshot-money-tooltip')!;
 const windowTitle = document.querySelector<HTMLHeadingElement>('#window-title')!;
 let account: LuaTable | null = null;
 let loadedAccountName: string | null = null;
@@ -116,12 +126,16 @@ if (requestedSelection) appFrame.classList.add('storage-window');
 let selection: Selection = requestedSelection || { characterKey: null, storage: 'warband' };
 let hiddenCategories = new Set<string>();
 let activeCategory: string | null = null;
-let viewOptions = { category: true, subcategory: true, itemNames: true, sortByItemLevel: false };
+let viewOptions = { category: true, subcategory: true, itemNames: true, sortByItemLevel: false, equippedItems: true };
 let showTooltipCategoryDetails = readTooltipCategoryPreference();
+let requireItemCountModifier = readRequireItemCountModifierPreference();
+let itemCountModifier = readItemCountModifierPreference();
 const { createItemCard, hideItemTooltip, disconnectIcons, clearIconCache } = createItemRenderer({
 	inventoryContent,
 	getAccount: () => account,
 	getShowTooltipCategoryDetails: () => showTooltipCategoryDetails,
+	getRequireItemCountModifier: () => requireItemCountModifier,
+	getItemCountModifier: () => itemCountModifier,
 	getIconSources: () => ({ artFiles, browserIconDirectory, nativeGameSelection, nativeHasIcons }),
 	getDirectoryPath,
 	readIcon: (iconPath) => window.snapshotHost!.readIcon(iconPath),
@@ -157,6 +171,26 @@ function readTooltipCategoryPreference(): boolean {
 }
 
 tooltipCategoryToggle.checked = showTooltipCategoryDetails;
+itemCountModifierToggle.checked = requireItemCountModifier;
+itemCountModifierSelect.value = itemCountModifier;
+itemCountModifierSelect.disabled = !requireItemCountModifier;
+
+function readRequireItemCountModifierPreference(): boolean {
+	try {
+		return window.localStorage.getItem('witbCompanion.requireItemCountModifier') !== 'false';
+	} catch {
+		return true;
+	}
+}
+
+function readItemCountModifierPreference(): ItemCountModifier {
+	try {
+		const saved = window.localStorage.getItem('witbCompanion.itemCountModifier');
+		return saved === 'ALT' || saved === 'CTRL' || saved === 'SHIFT' ? saved : 'SHIFT';
+	} catch {
+		return 'SHIFT';
+	}
+}
 
 function relativeFilePath(file: File): string {
 	return ((file as FileWithPath).webkitRelativePath || file.name).replaceAll('\\', '/');
@@ -230,6 +264,9 @@ function clearSnapshotData(message: string): void {
 	accountTitle.textContent = 'Choose a character';
 	captureTime.textContent = '';
 	footerMessage.textContent = 'READ-ONLY SNAPSHOTS';
+	snapshotMoney.hidden = true;
+	snapshotMoneyAmount.textContent = '';
+	snapshotMoneyTooltip.replaceChildren();
 	inventoryContent.replaceChildren(document.querySelector('.welcome-state')?.cloneNode(true) || document.createElement('div'));
 	closeMenus();
 }
@@ -256,6 +293,7 @@ function makeEmptyRail(message: string): HTMLElement {
 function renderAccountPicker(): void {
 	const options = [...accountSelect.options].filter((option) => option.value !== '');
 	accountToggle.disabled = accountSelect.disabled || options.length === 0;
+	accountRefresh.disabled = !accountSelect.value || accountSelect.disabled;
 	const selectedAccount = accountSelect.value ? accountSelect.selectedOptions[0]?.textContent : '';
 	accountToggle.title = selectedAccount ? `Select account · ${selectedAccount}` : 'Select account';
 	accountToggle.setAttribute('aria-label', 'Select account');
@@ -323,7 +361,8 @@ function resetSnapshotFilters(): void {
 	for (const input of viewMenu.querySelectorAll<HTMLInputElement>('input')) {
 		input.checked = input.value !== 'sortByItemLevel';
 	}
-	viewOptions = { category: true, subcategory: true, itemNames: true, sortByItemLevel: false };
+	viewOptions = { category: true, subcategory: true, itemNames: true, sortByItemLevel: false, equippedItems: true };
+	updateViewShortcuts();
 	hiddenCategories = new Set();
 	activeCategory = null;
 	searchInput.value = '';
@@ -501,11 +540,50 @@ function renderInventory(): void {
 	if (!account) return;
 	disconnectIcons();
 	const snapshot = currentSnapshot();
+	const showMoneyStrip = selection.storage === 'bags' || selection.storage === 'warband';
+	const moneyBreakdown = snapshot && showMoneyStrip ? getSnapshotMoneyBreakdown(account) : null;
+	snapshotMoney.hidden = !showMoneyStrip || !snapshot;
+	const displayedMoney = selection.storage === 'warband' ? moneyBreakdown?.total : snapshot?.money;
+	snapshotMoneyAmount.textContent = snapshotMoney.hidden ? '' : formatSnapshotMoney(displayedMoney) ?? 'Unavailable';
+	snapshotMoneyTooltip.replaceChildren();
+	if (!snapshotMoney.hidden && moneyBreakdown) {
+		const appendMoneyRow = (name: string, money: number | null, total = false): void => {
+			const row = document.createElement('div');
+			row.className = total ? 'snapshot-money-tooltip-row total' : 'snapshot-money-tooltip-row';
+			const label = document.createElement('span');
+			label.className = 'snapshot-money-tooltip-name';
+			label.textContent = name;
+			if (money === null) {
+				const amount = document.createElement('span');
+				amount.className = 'snapshot-money-tooltip-unavailable';
+				amount.textContent = 'Unavailable';
+				row.append(amount);
+			} else {
+				for (const denomination of formatMoneyDenominations(money)) {
+					const amount = document.createElement('span');
+					amount.className = 'snapshot-money-tooltip-denomination';
+					amount.textContent = denomination;
+					row.append(amount);
+				}
+			}
+			row.append(label);
+			snapshotMoneyTooltip.append(row);
+		};
+		for (const character of moneyBreakdown.characters) {
+			appendMoneyRow([character.name, character.realm].filter(Boolean).join(' - '), character.money);
+		}
+		appendMoneyRow(moneyBreakdown.incomplete ? 'Known total' : 'Total', moneyBreakdown.total, true);
+	}
 	const character = valueTable(valueTable(account.characterSnapshots)?.[selection.characterKey || '']);
 	const characterName = selection.storage === 'warband'
 		? 'Warband'
 		: stringValue(character?.name, selection.characterKey || 'Character');
 	accountTitle.textContent = `${characterName} · ${labels[selection.storage]}`;
+	if (selection.storage === 'warband') {
+		const capturedBy = stringValue(snapshot?.capturedByName);
+		const capturedRealm = stringValue(snapshot?.capturedByRealm);
+		if (capturedBy) accountTitle.textContent += ` · Captured by ${capturedBy}${capturedRealm ? ` - ${capturedRealm}` : ''}`;
+	}
 	const realmName = stringValue(character?.realm);
 	const storageTitle = selection.storage === 'bags' ? 'Bags' : selection.storage === 'characterBank' ? 'Bank' : 'Warband Bank';
 	windowTitle.textContent = requestedSelection
@@ -520,13 +598,12 @@ function renderInventory(): void {
 		return;
 	}
 
-	const filters = new Set([...filterMenu.querySelectorAll<HTMLInputElement>('input:checked')].map((input) => input.value));
+	const filters = new Set([...filterMenu.querySelectorAll<HTMLInputElement>('input:checked')]
+		.map((input) => input.value));
 	const equipmentOnly = filters.has('equipment');
 	const terms = parseSearch(searchInput.value, filters);
-	const bags = tableValues(snapshot.bags).map(valueTable).filter((bag): bag is LuaTable => bag !== null);
-	const records = bags.flatMap((bag) => tableValues(bag.items)
-		.map(valueTable)
-		.filter((item): item is LuaTable => item !== null))
+	const equipment = selection.storage === 'warband' ? null : valueTable(character?.equipment);
+	const records = getSnapshotItems(snapshot, equipment, viewOptions.equippedItems)
 		.filter((item) => itemMatchesSearch(item, terms));
 	const equipmentGroupOrders = new Map<string, number>();
 	const groups = new Map<string, LuaTable[]>();
@@ -593,19 +670,15 @@ function renderInventory(): void {
 function getSnapshotCategories(): Set<string> {
 	const snapshot = currentSnapshot();
 	if (!snapshot) return new Set();
+	const character = valueTable(valueTable(account?.characterSnapshots)?.[selection.characterKey || '']);
+	const equipment = selection.storage === 'warband' ? null : valueTable(character?.equipment);
 	const categories = new Set<string>();
 	const equipmentOnly = filterMenu.querySelector<HTMLInputElement>('input[value="equipment"]')?.checked === true;
-	for (const bagValue of tableValues(snapshot.bags)) {
-		const bag = valueTable(bagValue);
-		if (!bag) continue;
-		for (const itemValue of tableValues(bag.items)) {
-			const item = valueTable(itemValue);
-			if (!item) continue;
-			if (equipmentOnly) {
-				for (const slot of getSnapshotEquipmentSlots(item)) categories.add(slot.name);
-			} else {
-				categories.add(stringValue(item.category) || 'Other');
-			}
+	for (const item of getSnapshotItems(snapshot, equipment, viewOptions.equippedItems)) {
+		if (equipmentOnly) {
+			for (const slot of getSnapshotEquipmentSlots(item)) categories.add(slot.name);
+		} else {
+			categories.add(stringValue(item.category) || 'Other');
 		}
 	}
 	return categories;
@@ -644,13 +717,22 @@ function handleQuickFilterChange(event: Event): void {
 	renderInventory();
 }
 
+function updateViewShortcuts(): void {
+	for (const button of viewShortcuts) {
+		const input = viewMenu.querySelector<HTMLInputElement>(`input[value="${button.dataset.view}"]`);
+		button.setAttribute('aria-pressed', String(input?.checked === true));
+	}
+}
+
 function syncViewOptions(): void {
 	viewOptions = {
 		category: viewMenu.querySelector<HTMLInputElement>('input[value="category"]')?.checked === true,
 		subcategory: viewMenu.querySelector<HTMLInputElement>('input[value="subcategory"]')?.checked === true,
 		itemNames: viewMenu.querySelector<HTMLInputElement>('input[value="itemNames"]')?.checked === true,
 		sortByItemLevel: viewMenu.querySelector<HTMLInputElement>('input[value="sortByItemLevel"]')?.checked === true,
+		equippedItems: viewMenu.querySelector<HTMLInputElement>('input[value="equippedItems"]')?.checked === true,
 	};
+	updateViewShortcuts();
 	renderInventory();
 }
 
@@ -860,19 +942,17 @@ gameFolderInput.addEventListener('change', async () => {
 	frameState.textContent = artFiles.size || browserIconDirectory ? 'ICONS READY' : 'NO ICONS';
 });
 
-accountSelect.addEventListener('change', async () => {
-	closeStorageWindows();
-	renderAccountPicker();
+async function loadSelectedAccount(preferredSelection: Selection | null): Promise<void> {
 	if (!accountSelect.value) {
 		clearSnapshotData('Select an account from this game folder');
 		sourceStatus.textContent = snapshotFiles.length ? `${snapshotFiles.length} account snapshots found` : 'No account snapshots found';
 		frameState.textContent = artFiles.size || browserIconDirectory ? 'ICONS READY' : 'NO ICONS';
+		renderAccountPicker();
 		return;
 	}
 	const snapshotFile = snapshotFiles[Number(accountSelect.value)];
 	if (!snapshotFile) return;
-	resetSnapshotFilters();
-	selection = { characterKey: null, storage: 'warband' };
+	accountRefresh.disabled = true;
 	frameState.textContent = 'LOADING';
 	showSourceProgress('Loading account snapshots...');
 	await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
@@ -887,13 +967,29 @@ accountSelect.addEventListener('change', async () => {
 		hideSourceProgress();
 		sourceStatus.textContent = 'Snapshots loaded';
 		frameState.textContent = artFiles.size || nativeHasIcons || browserIconDirectory ? 'FILE READY' : 'NO ICONS';
-		setLoadedAccount(loadedAccount, requestedSelection, snapshotFile.accountName);
+		setLoadedAccount(loadedAccount, preferredSelection, snapshotFile.accountName);
 	} catch (error) {
+		hideSourceProgress();
 		setError(error instanceof Error ? error.message : 'Unknown parse error.');
 	}
+	renderAccountPicker();
+}
+
+accountSelect.addEventListener('change', async () => {
+	closeStorageWindows();
+	resetSnapshotFilters();
+	selection = { characterKey: null, storage: 'warband' };
+	renderAccountPicker();
+	await loadSelectedAccount(requestedSelection);
 });
 
 searchInput.addEventListener('input', renderInventory);
+accountRefresh.addEventListener('click', async () => {
+	closeMenus();
+	closeStorageWindows();
+	const preferredSelection = account ? { ...selection } : requestedSelection;
+	await loadSelectedAccount(preferredSelection);
+});
 accountToggle.addEventListener('click', () => {
 	const open = accountList.hidden;
 	closeMenus();
@@ -932,6 +1028,24 @@ tooltipCategoryToggle.addEventListener('change', () => {
 		return;
 	}
 });
+itemCountModifierToggle.addEventListener('change', () => {
+	requireItemCountModifier = itemCountModifierToggle.checked;
+	itemCountModifierSelect.disabled = !requireItemCountModifier;
+	try {
+		window.localStorage.setItem('witbCompanion.requireItemCountModifier', String(requireItemCountModifier));
+	} catch {
+		return;
+	}
+});
+itemCountModifierSelect.addEventListener('change', () => {
+	itemCountModifier = itemCountModifierSelect.value === 'ALT' || itemCountModifierSelect.value === 'CTRL'
+		? itemCountModifierSelect.value : 'SHIFT';
+	try {
+		window.localStorage.setItem('witbCompanion.itemCountModifier', itemCountModifier);
+	} catch {
+		return;
+	}
+});
 filterMenu.addEventListener('change', handleQuickFilterChange);
 filterClear.addEventListener('click', () => {
 	for (const input of filterMenu.querySelectorAll<HTMLInputElement>('input')) input.checked = false;
@@ -940,19 +1054,29 @@ filterClear.addEventListener('click', () => {
 	renderInventory();
 });
 viewMenu.addEventListener('change', syncViewOptions);
+for (const button of viewShortcuts) {
+	button.addEventListener('click', () => {
+		const input = viewMenu.querySelector<HTMLInputElement>(`input[value="${button.dataset.view}"]`);
+		if (!input) return;
+		input.checked = !input.checked;
+		syncViewOptions();
+	});
+}
 viewCheckAll.addEventListener('click', () => setAllViewOptions(true));
 viewUncheckAll.addEventListener('click', () => setAllViewOptions(false));
 toggleAllCategories.addEventListener('click', setAllCategoriesVisible);
 document.addEventListener('pointerdown', (event) => {
 	const target = event.target;
 	if (!(target instanceof Node)) return;
-	if (!accountToggle.contains(target) && !accountList.contains(target)) closeAccountMenu();
+	if (!accountRefresh.contains(target)
+		&& !accountToggle.contains(target) && !accountList.contains(target)) closeAccountMenu();
 	if (!characterToggle.contains(target) && !characterList.contains(target)) closeCharacterMenu();
 	if (!filterToggle.contains(target) && !filterMenu.contains(target)) {
 		filterMenu.hidden = true;
 		filterToggle.setAttribute('aria-expanded', 'false');
 	}
-	if (!viewToggle.contains(target) && !viewMenu.contains(target)) {
+	if (!viewToggle.contains(target) && !viewMenu.contains(target)
+		&& ![...viewShortcuts].some((button) => button.contains(target))) {
 		viewMenu.hidden = true;
 		viewToggle.setAttribute('aria-expanded', 'false');
 	}

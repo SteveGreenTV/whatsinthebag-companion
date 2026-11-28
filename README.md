@@ -16,9 +16,35 @@ For macOS, open the disk image and drag the app to Applications. The app is ad-h
 
 Install the [What's in the bag? addon from CurseForge](https://www.curseforge.com/wow/addons/whats-in-the-bag) for your WoW game version to create snapshots. The companion can open `_retail_` and `_forever_` game folders; Forever requires the addon's Forever/Camelot build. Log into the characters you want to view and open their bags and banks, then log out or exit WoW so the client writes the SavedVariables file. The companion shows saved snapshots, not live inventory.
 
+## What's New in 0.7.0
+
+- Show captured character gold in read-only Bags snapshot strips and show the
+  known account total by default in Warband Bank views. Hover or focus for each
+  character's balance and the total; unavailable balances are identified in the
+  breakdown.
+- Render the native Blizzard tooltip text, stat lines, use effects, blank lines, colors and left/right layout captured by recent addon snapshots. Older snapshots retain the compact summary tooltip fallback.
+- Show captured equipped items in that character's Bags and Character Bank views using an independent, default-on **Equipped items** View option. Include them in character and overall item counts; they remain saved data, never live or Warband equipment.
+- Add icon View shortcuts for category, subcategory, item names and item-level sorting.
+- Refresh the selected account after WoW writes updated SavedVariables.
+- Render numeric sell prices as gold, silver and copper, including price ranges.
+- Show both the per-item sell price and stack total when a captured stack contains multiple items.
+- Identify the character and realm that most recently captured a Warband Bank snapshot; older snapshots omit this label.
+- Expand WoW pluralization and line-break markup so cooldowns, charges and multi-line effects match the in-game wording.
+- Map profession crafting-quality atlas markup to numeric tiers such as `Quality: 2`.
+- Distinguish differently named variants with the same base item ID when totaling character and Warband counts while combining upgrades of the same saved item name.
+- Show item counts only while Shift, Alt or Ctrl is held by default. Choose the required modifier in **Companion settings**, or disable **Require modifier** to show enabled counts continuously.
+
+These details must be captured by the updated addon while WoW is running. After
+upgrading, reload WoW, log into the characters you want to update, rescan their
+bags and banks, and log out or exit before opening the new snapshots in the
+companion. Equipment is refreshed on login, equipment changes, and logout.
+Existing SavedVariables remain readable, but older snapshots do not contain
+captured equipment or the newer tooltip fields. Recapture older snapshots with
+addon 0.11.0 to correct saved Soulbound and Warbound filter status.
+
 ## What's New in 0.6.0
 
-The macOS ARM64 test build has passed on GitHub Actions. Release artifacts will be produced by the versioned release workflow.
+The macOS ARM64 test build passed on GitHub Actions.
 
 - Filter saved items to Equipment and browse them grouped by equipment slot. The companion shows snapshot items only; it does not add current equipped-item references.
 - Add **Sort by item level** to View. It is off by default; when enabled, equipment slot order stays primary and items sort by descending item level within each slot. Without Equipment, item level sorts within the current category or subcategory section; unknown levels come last.
@@ -60,11 +86,27 @@ Snapshots remain read-only. Alts search uses saved item names only and does not 
 2. Click **Select account** and choose an account found under `WTF/Account/<Name>/SavedVariables/WhatsInTheBag.lua`.
 3. Use **Alts** to open a character's Bags or Bank in its own window. Search inside the Alts popup to show only characters whose Bags or Bank contains a matching item name; matching storage buttons are highlighted independently. The hint explains that all terms must occur in the same item name. The main window shows the Warband Bank by default when one is available.
 
-Use **Filters > Equipment** to show saved equippable items in equipment-slot order. This does not add equipped-item references. In **View**, enable **Sort by item level** to sort highest to lowest within the current sections; with Equipment active, slot order remains primary. Missing item levels sort last. Turning the option off retains alphabetical item-name sorting.
+Use the circular-arrow button beside the selected account to reload its SavedVariables after WoW writes a new snapshot. Refresh preserves the current character and storage selection and closes separate character windows so they do not retain stale data.
+
+Bags snapshots show the character's last captured gold in the sidebar. Warband
+Bank views show the account's known captured-gold total there by default. This
+is saved data, not a live balance; older snapshots show **Unavailable**. Log in
+with the updated addon and log out or exit WoW to write a current amount. Hover
+or focus either gold strip to see each saved character and the total. If any
+balance is unavailable, **Known total** includes only available balances.
+
+Use **Filters > Equipment** to show saved equippable items in equipment-slot order. In **View**, **Equipped items** independently controls captured gear references in that character's Bags and Character Bank snapshots, regardless of the Equipment filter; it is on by default and is not affected by Check all or Uncheck all. Warband snapshots never show equipment captured with the shared bank. Older snapshots may omit equipped items, and the companion never queries live equipment. In **View**, enable **Sort by item level** to sort highest to lowest within the current sections; with Equipment active, slot order remains primary. Missing item levels sort last. Turning the option off retains alphabetical item-name sorting.
+
+The grouped-blocks, indented-lines, **Aa**, and descending-bars buttons beside View toggle category, subcategory, item names, and item-level sorting respectively. Hover for their labels; dimmed buttons are off, and their state stays in sync with the View menu.
 
 Changing accounts or opening a different game folder closes open character windows. Only one game folder is selected at a time. Items remain read-only; the companion cannot move or use them. Hover details contain only information captured in the snapshot, not the full live WoW tooltip.
 
-Snapshots and exported textures stay on your computer. The companion does not upload them.
+For snapshots captured by the updated addon, hover tooltips reproduce the saved
+Blizzard text and layout, including use effects, sell price and profession
+crafting tier. They remain a captured offline view, not a live Blizzard tooltip;
+changes made after the capture appear only after WoW writes a newer snapshot.
+
+Snapshots and exported textures stay on your computer. The companion does not upload them and makes no network request to obtain missing item tooltip data.
 
 ## Export Item Icons
 
@@ -131,7 +173,7 @@ npm run release:win:portable
 This builds a Windows x64 portable executable at:
 
 ```text
-release/WITB_Companion_0.6.0.exe
+release/WITB_Companion_0.7.0.exe
 ```
 
 The filename follows the version in `package.json`. Run the EXE directly, or copy it to another Windows x64 computer. It includes Electron and does not require Node.js on that computer. Building locally does not publish a GitHub release.

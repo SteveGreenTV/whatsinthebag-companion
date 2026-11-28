@@ -63,6 +63,13 @@ class SavedVariablesParser {
 						throw new Error(`Character snapshot ${key}.${field}.bags is not a table.`);
 					}
 				}
+				const equipment = record.equipment;
+				if (equipment !== undefined && equipment !== null && !this.isTable(equipment)) {
+					throw new Error(`Character snapshot ${key}.equipment is not a table.`);
+				}
+				if (this.isTable(equipment) && equipment.items !== undefined && !this.isTable(equipment.items)) {
+					throw new Error(`Character snapshot ${key}.equipment.items is not a table.`);
+				}
 			}
 		}
 		const warband = account.warbandSnapshot;

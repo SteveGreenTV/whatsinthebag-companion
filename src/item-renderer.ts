@@ -1,7 +1,17 @@
 import initBlp, { blpToPng } from 'wow-blp-web';
 import blpWasmUrl from 'wow-blp-web/wow_blp_web_bg.wasm?url';
 import iconManifest from './icon-paths.json';
-import { getSnapshotItemCounts, numberValue, stringValue, valueTable, type LuaTable } from './saved-variables';
+import {
+	cleanSnapshotTooltipText,
+	formatMoney,
+	getSnapshotItemCounts,
+	getSnapshotSellPriceAmounts,
+	getSnapshotTooltipLines,
+	numberValue,
+	stringValue,
+	valueTable,
+	type LuaTable,
+} from './saved-variables';
 
 export type IconFileSource = File | FileSystemFileHandle;
 
@@ -16,10 +26,14 @@ interface ItemRendererDependencies {
 	inventoryContent: HTMLElement;
 	getAccount: () => LuaTable | null;
 	getShowTooltipCategoryDetails: () => boolean;
+	getRequireItemCountModifier: () => boolean;
+	getItemCountModifier: () => ItemCountModifier;
 	getIconSources: () => IconSources;
 	getDirectoryPath: (root: FileSystemDirectoryHandle, path: string[]) => Promise<FileSystemDirectoryHandle | null>;
 	readIcon: (iconPath: string) => Promise<ArrayBuffer>;
 }
+
+export type ItemCountModifier = 'SHIFT' | 'ALT' | 'CTRL';
 
 interface IconManifest {
 	source: string;
@@ -48,7 +62,8 @@ const upgradeTrackNames: Record<string, string> = {
 };
 
 export function createItemRenderer({
-	inventoryContent, getAccount, getShowTooltipCategoryDetails, getIconSources, getDirectoryPath, readIcon,
+	inventoryContent, getAccount, getShowTooltipCategoryDetails, getRequireItemCountModifier, getItemCountModifier,
+	getIconSources, getDirectoryPath, readIcon,
 }: ItemRendererDependencies) {
 	const iconPaths = (iconManifest as IconManifest).paths;
 	const itemTooltip = document.createElement('aside');
@@ -62,6 +77,8 @@ export function createItemRenderer({
 	const decodedBlps = new Map<string, Promise<Uint8Array>>();
 	const pendingIconLoads = new WeakMap<HTMLImageElement, { iconPath: string; file?: IconFileSource; frame: HTMLElement }>();
 	let iconObserver: IntersectionObserver | null = null;
+	let modifierState = { shiftKey: false, altKey: false, ctrlKey: false };
+	let activeTooltip: { card: HTMLElement; item: LuaTable } | null = null;
 
 	function normalizePath(path: string): string {
 		const normalized = path.replaceAll('\\', '/').replace(/^\/+/, '').toLowerCase();
@@ -73,53 +90,139 @@ export function createItemRenderer({
 	}
 
 	function hideItemTooltip(): void {
+		activeTooltip = null;
 		itemTooltip.hidden = true;
 		itemTooltip.replaceChildren();
 	}
 
+	function tooltipColor(value: unknown): string | undefined {
+		if (!value || typeof value !== 'object') return undefined;
+		const color = value as LuaTable;
+		const red = numberValue(color.r);
+		const green = numberValue(color.g);
+		const blue = numberValue(color.b);
+		if (red === null || green === null || blue === null) return undefined;
+		return `rgb(${Math.round(red * 255)} ${Math.round(green * 255)} ${Math.round(blue * 255)})`;
+	}
+
+	function appendSavedTooltipLines(lines: LuaTable[], itemQuality: number | null, itemCount: number | null): void {
+		for (const line of lines) {
+			const leftText = cleanSnapshotTooltipText(line.leftText);
+			const rightText = cleanSnapshotTooltipText(line.rightText);
+			const lineType = numberValue(line.type);
+			const price = numberValue(line.price);
+			if (!leftText && !rightText && price === null) {
+				if (lineType === 1) {
+					const blank = document.createElement('div');
+					blank.className = 'snapshot-item-tooltip-blank';
+					itemTooltip.append(blank);
+				}
+				continue;
+			}
+			const row = document.createElement('div');
+			row.className = rightText ? 'snapshot-item-tooltip-line double' : 'snapshot-item-tooltip-line';
+			if (lineType === 22) row.classList.add('item-name');
+			const offset = numberValue(line.leftOffset);
+			if (offset !== null && offset > 0) row.style.paddingInlineStart = `${offset}px`;
+			const left = document.createElement('span');
+			left.textContent = leftText || (price !== null ? 'Sell Price:' : '');
+			const leftColor = tooltipColor(valueTable(line.leftColor));
+			if (leftColor) {
+				left.style.color = leftColor;
+			} else if (lineType === 22 || lineType === 35) {
+				left.style.color = qualityColors[itemQuality ?? 1] || qualityColors[1];
+			}
+			row.append(left);
+			if (rightText) {
+				const right = document.createElement('span');
+				right.textContent = rightText;
+				const rightColor = tooltipColor(valueTable(line.rightColor));
+				if (rightColor) right.style.color = rightColor;
+				row.append(right);
+			} else if (price !== null) {
+				const maxPrice = numberValue(line.maxPrice);
+				const stackCount = Math.max(1, itemCount ?? 1);
+				const amount = getSnapshotSellPriceAmounts(price, stackCount);
+				const money = document.createElement('span');
+				money.className = 'snapshot-item-tooltip-money';
+				money.textContent = maxPrice !== null && maxPrice > 0
+					? formatMoney(price, maxPrice)
+					: formatMoney(stackCount > 1 ? amount.each : amount.total);
+				row.classList.add('money-line');
+				if (stackCount > 1 && (maxPrice === null || maxPrice < 1)) {
+					left.textContent = 'Sell Price (each):';
+					const totalRow = document.createElement('div');
+					totalRow.className = 'snapshot-item-tooltip-line money-line';
+					const totalLabel = document.createElement('span');
+					totalLabel.textContent = `Stack total (${stackCount}):`;
+					const totalMoney = document.createElement('span');
+					totalMoney.className = 'snapshot-item-tooltip-money';
+					totalMoney.textContent = formatMoney(amount.total);
+					totalRow.append(totalLabel, totalMoney);
+					row.append(money);
+					itemTooltip.append(row);
+					itemTooltip.append(totalRow);
+					continue;
+				}
+				row.append(money);
+			}
+			itemTooltip.append(row);
+		}
+	}
+
 	function showItemTooltip(card: HTMLElement, item: LuaTable): void {
+		activeTooltip = { card, item };
 		const account = getAccount();
 		const showTooltipCategoryDetails = getShowTooltipCategoryDetails();
 		itemTooltip.replaceChildren();
-		const quality = numberValue(item.quality);
-		const qualityColor = qualityColors[quality ?? 1] || qualityColors[1];
-		const name = document.createElement('strong');
-		name.className = 'snapshot-item-tooltip-name';
-		name.textContent = stringValue(item.name, 'Unknown item');
-		name.style.color = qualityColor;
-		itemTooltip.append(name);
+		const tooltipLines = getSnapshotTooltipLines(item);
+		if (tooltipLines.length) {
+			appendSavedTooltipLines(tooltipLines, numberValue(item.quality), numberValue(item.count));
+		} else {
+			const quality = numberValue(item.quality);
+			const qualityColor = qualityColors[quality ?? 1] || qualityColors[1];
+			const name = document.createElement('strong');
+			name.className = 'snapshot-item-tooltip-name';
+			name.textContent = stringValue(item.name, 'Unknown item');
+			name.style.color = qualityColor;
+			itemTooltip.append(name);
 
-		const itemLevel = numberValue(item.itemLevel);
-		if (itemLevel !== null && itemLevel > 0) {
-			const line = document.createElement('div');
-			line.className = 'snapshot-item-tooltip-item-level';
-			line.textContent = `Item Level ${itemLevel}`;
-			itemTooltip.append(line);
-		}
-		const upgrade = valueTable(item.upgradeInfo);
-		if (upgrade) {
-			const trackValue = stringValue(upgrade.trackString).trim();
-			const track = upgradeTrackNames[trackValue.toLocaleUpperCase()] || trackValue;
-			const current = numberValue(upgrade.currentLevel);
-			const maximum = numberValue(upgrade.maxLevel);
-			if (track && current !== null && maximum !== null && current > 0 && maximum > 0) {
+			const itemLevel = numberValue(item.itemLevel);
+			if (itemLevel !== null && itemLevel > 0) {
 				const line = document.createElement('div');
-				line.className = 'snapshot-item-tooltip-upgrade';
-				line.textContent = `Upgrade Level: ${track} ${current}/${maximum}`;
+				line.className = 'snapshot-item-tooltip-item-level';
+				line.textContent = `Item Level ${itemLevel}`;
+				itemTooltip.append(line);
+			}
+			const upgrade = valueTable(item.upgradeInfo);
+			if (upgrade) {
+				const trackValue = stringValue(upgrade.trackString).trim();
+				const track = upgradeTrackNames[trackValue.toLocaleUpperCase()] || trackValue;
+				const current = numberValue(upgrade.currentLevel);
+				const maximum = numberValue(upgrade.maxLevel);
+				if (track && current !== null && maximum !== null && current > 0 && maximum > 0) {
+					const line = document.createElement('div');
+					line.className = 'snapshot-item-tooltip-upgrade';
+					line.textContent = `Upgrade Level: ${track} ${current}/${maximum}`;
+					itemTooltip.append(line);
+				}
+			}
+			if (item.warbound === true || item.soulbound === true) {
+				const line = document.createElement('div');
+				line.className = item.warbound === true
+					? 'snapshot-item-tooltip-binding warbound'
+					: 'snapshot-item-tooltip-binding soulbound';
+				line.textContent = item.warbound === true ? 'Warbound until equipped' : 'Soulbound';
 				itemTooltip.append(line);
 			}
 		}
-		if (item.warbound === true || item.soulbound === true) {
-			const line = document.createElement('div');
-			line.className = item.warbound === true
-				? 'snapshot-item-tooltip-binding warbound'
-				: 'snapshot-item-tooltip-binding soulbound';
-			line.textContent = item.warbound === true ? 'Warbound until equipped' : 'Soulbound';
-			itemTooltip.append(line);
-		}
 		const itemID = numberValue(item.itemID);
-		if (account && itemID !== null) {
-			const counts = getSnapshotItemCounts(account, itemID);
+		const modifier = getItemCountModifier();
+		const modifierDown = modifier === 'ALT' ? modifierState.altKey
+			: modifier === 'CTRL' ? modifierState.ctrlKey : modifierState.shiftKey;
+		if (account && itemID !== null && (!getRequireItemCountModifier() || modifierDown)) {
+			const itemName = typeof item.name === 'string' && item.name ? item.name : undefined;
+			const counts = getSnapshotItemCounts(account, itemID, itemName);
 			if (counts.total > 0) {
 				const countSection = document.createElement('div');
 				countSection.className = 'snapshot-item-tooltip-counts';
@@ -181,10 +284,18 @@ export function createItemRenderer({
 		const { artFiles, browserIconDirectory, nativeGameSelection, nativeHasIcons } = getIconSources();
 		const card = document.createElement('article');
 		card.className = 'item-card';
-		card.addEventListener('pointerenter', () => showItemTooltip(card, item));
+		card.addEventListener('pointerenter', (event) => {
+			modifierState = {
+				shiftKey: event.shiftKey,
+				altKey: event.altKey,
+				ctrlKey: event.ctrlKey,
+			};
+			showItemTooltip(card, item);
+		});
 		card.addEventListener('pointerleave', hideItemTooltip);
 		const iconFrame = document.createElement('div');
 		iconFrame.className = 'item-icon-frame';
+		if (item.equipped === true) iconFrame.classList.add('is-equipped');
 		const quality = numberValue(item.quality);
 		iconFrame.style.setProperty('--quality-color', qualityColors[quality ?? 1] || qualityColors[1]);
 		const iconID = numberValue(item.icon);
@@ -243,6 +354,18 @@ export function createItemRenderer({
 		card.append(iconFrame, textWrap);
 		return card;
 	}
+
+	function refreshItemTooltipModifier(event: KeyboardEvent): void {
+		modifierState = {
+			shiftKey: event.shiftKey,
+			altKey: event.altKey,
+			ctrlKey: event.ctrlKey,
+		};
+		if (activeTooltip) showItemTooltip(activeTooltip.card, activeTooltip.item);
+	}
+
+	document.addEventListener('keydown', refreshItemTooltipModifier);
+	document.addEventListener('keyup', refreshItemTooltipModifier);
 
 	async function getBrowserIconHandle(iconPath: string): Promise<FileSystemFileHandle | undefined> {
 		const { browserIconDirectory } = getIconSources();

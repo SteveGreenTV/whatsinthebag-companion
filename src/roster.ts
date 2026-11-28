@@ -71,7 +71,12 @@ export function createRosterController({
 		let matchingCharacters = 0;
 		for (const button of characterList.querySelectorAll<HTMLButtonElement>('.storage-button')) {
 			const character = valueTable(characters?.[button.dataset.characterKey || '']);
-			const matches = snapshotMatchesNameSearch(character?.[button.dataset.storage || ''], query);
+			const storage = button.dataset.storage || '';
+			const matches = snapshotMatchesNameSearch(
+				character?.[storage],
+				query,
+				storage === 'bags' || storage === 'characterBank' ? character?.equipment : undefined,
+			);
 			button.classList.toggle('is-search-match', searching && matches);
 			button.classList.toggle('is-search-miss', searching && !matches);
 			button.title = searching
@@ -108,7 +113,7 @@ export function createRosterController({
 		characterList.append(searchBox);
 		const searchHint = document.createElement('small');
 		searchHint.className = 'roster-search-hint';
-		searchHint.textContent = 'All terms must match one item name in Bags or Bank.';
+		searchHint.textContent = 'All terms must match one item name in Bags or Bank, including equipped gear.';
 		characterList.append(searchHint);
 		const characters = valueTable(account.characterSnapshots);
 		const entries = Object.entries(characters || {})
